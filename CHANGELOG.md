@@ -2,6 +2,19 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/); versões em [SemVer](https://semver.org/lang/pt-BR/).
 
+## [0.20.3] - 2026-12-01
+
+### Corrigido
+- Erro do SkyBoT virava "asteroide conhecido": no fim de 11/2026 o serviço respondia o erro interno
+  ("Program received signal SIGBUS…") com HTTP 200, e cada linha do erro contava como um asteroide, o que
+  barrou 6 candidatos de 27 a 30/11. Agora só conta linha com as colunas do SkyBoT ("|"); qualquer outra
+  coisa é falha do serviço.
+- Com o SkyBoT em falha, a ficha consulta a identificação de corpos pequenos da JPL (sb_ident, 1ª passada,
+  ~20 s); conferido com o 184591 (2005 QD126), achado a 17″ do ZTF26acaijdy como o SkyBoT tinha achado.
+  Se os dois falharem, a ficha diz "não respondeu" (refazer), sem inventar asteroide.
+
+(0.20.2 é o PR #20, do limite de pedidos do TNS.)
+
 ## [0.20.1] - 2026-11-15
 
 ### Corrigido

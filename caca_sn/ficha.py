@@ -14,11 +14,12 @@ from __future__ import annotations
 
 import json
 import math
+import time
 import urllib.error
 import urllib.parse
 from typing import Any, Callable
 
-from . import catalogos, historico
+from . import catalogos, historico, registro
 from .rede import abrir, get_json
 
 ALERCE = "https://api.alerce.online/ztf/v1/objects/"
@@ -27,6 +28,7 @@ GAIA_TAPS = (
     ("https://dc.zah.uni-heidelberg.de/tap/sync?", "gaia.dr3lite"),  # espelho do GAVO
 )
 SKYBOT = "https://ssp.imcce.fr/webservices/skybot/api/conesearch.php?"
+JPL_SBID = "https://ssd-api.jpl.nasa.gov/sb_ident.api?"
 NED = "https://ned.ipac.caltech.edu/cgi-bin/objsearch?"
 RAIO_GAIA = 3.0  # arcsec
 RAIO_SKYBOT = 36.0  # arcsec: asteroides conhecidos têm erro de posição de alguns "
@@ -111,7 +113,10 @@ def gaia(ra: float, dec: float, ler: Callable[[str], bytes] = _rapido) -> list[d
 
 
 def skybot(ra: float, dec: float, mjd: float, ler: Callable[[str], bytes] = _rapido) -> list[str]:
-    """Asteroides conhecidos perto da posição na hora (resposta vazia = nenhum)."""
+    """Asteroides conhecidos perto da posição na hora (resposta vazia = nenhum). Linha de asteroide tem
+    colunas separadas por "|"; qualquer outra coisa é erro do serviço e sobe ValueError (no fim de
+    11/2026 o SkyBoT respondia "Program received signal SIGBUS..." com HTTP 200, e cada linha do erro virava
+    um "asteroide", barrando 6 candidatos)."""
     p = {
         "-ep": f"{mjd + 2400000.5:.5f}",
         "-ra": ra,
@@ -122,7 +127,73 @@ def skybot(ra: float, dec: float, mjd: float, ler: Callable[[str], bytes] = _rap
         "-loc": "I41",
     }
     texto = ler(SKYBOT + urllib.parse.urlencode(p)).decode(errors="replace")
-    return [l.strip() for l in texto.splitlines() if l.strip() and not l.startswith("#")]
+    linhas = [l.strip() for l in texto.splitlines() if l.strip() and not l.startswith("#")]
+    ruins = [l for l in linhas if l.count("|") < 3]
+    if ruins:
+        raise ValueError(f"SkyBoT respondeu com erro: {ruins[0][:80]}")
+    return linhas
+
+
+def _jpl_angulo(valor: float, horas: bool) -> str:
+    v = valor / 15 if horas else valor
+    sinal = "-" if v < 0 else ("" if horas else "+")
+    v = abs(v)
+    g = int(v)
+    m = int((v - g) * 60)
+    seg = (v - g - m / 60) * 3600
+    return f"{sinal}{g:02d}-{m:02d}-{seg:05.2f}"
+
+
+def _jpl_ler(url: str) -> bytes:
+    return abrir(url, 90, 1)  # a 1ª passada leva ~20 s (a 2ª, mais precisa, passava de 150 s)
+
+
+def jpl_asteroides(ra: float, dec: float, mjd: float, ler: Callable[[str], bytes] = _jpl_ler) -> list[str]:
+    """Reserva do SkyBoT: identificação de corpos pequenos da JPL (sb_ident, 1ª passada: posição
+    aproximada, rápida) a até RAIO_SKYBOT″, vistos de Palomar (I41) na hora da detecção. Conferido em
+    12/2026: acha o 184591 (2005 QD126) a 17″ do ZTF26acaijdy, o mesmo que o SkyBoT tinha achado."""
+    t = time.gmtime((mjd - 40587) * 86400)
+    p = {
+        "sb-kind": "a",
+        "mpc-code": "I41",
+        "obs-time": time.strftime("%Y-%m-%d_%H:%M:%S", t),
+        "fov-ra-center": _jpl_angulo(ra, True),
+        "fov-dec-center": _jpl_angulo(dec, False),
+        "fov-ra-hwidth": RAIO_SKYBOT / 3600,
+        "fov-dec-hwidth": RAIO_SKYBOT / 3600,
+        "req-elem": 0,
+    }
+    d = json.loads(ler(JPL_SBID + urllib.parse.urlencode(p)))
+    if "n_first_pass" not in d:
+        raise ValueError(f"JPL sb_ident: {str(d.get('message', d))[:80]}")
+    campos = d.get("fields_first") or []
+    i_dist = next((i for i, c in enumerate(campos) if "Norm" in c), 5)
+    i_mag = next((i for i, c in enumerate(campos) if "magnitude" in c), 6)
+    saida = []
+    for linha in d.get("data_first_pass") or []:
+        try:
+            dist = float(linha[i_dist])
+        except (TypeError, ValueError, IndexError):
+            dist = 0.0
+        if dist <= RAIO_SKYBOT:
+            v = linha[i_mag] if len(linha) > i_mag else "?"
+            saida.append(f'{linha[0]} | JPL | {linha[1]} | {linha[2]} | {dist:.0f}" | V={v}')
+    return saida
+
+
+def asteroides(
+    ra: float,
+    dec: float,
+    mjd: float,
+    skybot_: Callable[..., list[str]] | None = None,
+    jpl: Callable[..., list[str]] | None = None,
+) -> list[str]:
+    """SkyBoT; se ele falhar (fora do ar ou respondendo erro), a JPL."""
+    try:
+        return (skybot_ or skybot)(ra, dec, mjd)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        registro.obter().info("skybot_falhou_usando_jpl", erro=repr(e)[:120])
+        return (jpl or jpl_asteroides)(ra, dec, mjd)
 
 
 def ned_hospedeira(ra: float, dec: float, ler: Callable[[str], bytes] = _rapido) -> dict[str, Any] | None:
@@ -188,7 +259,7 @@ def montar(
     s: dict[str, Callable[..., Any]] = {
         "tns": catalogos.tns_busca,
         "gaia": gaia,
-        "skybot": skybot,
+        "skybot": asteroides,
         "ned": ned_hospedeira,
         "nao_deteccao": nao_deteccao,
         "nao_deteccao_rubin": nao_deteccao_rubin,

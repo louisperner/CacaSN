@@ -164,6 +164,48 @@ class TesteServicos(unittest.TestCase):
         with self.assertRaises(OSError):
             ficha.gaia(1.0, 2.0, cai)
 
+    def test_skybot_com_erro_sobe(self):
+        # fim de 11/2026: o SkyBoT respondia o erro interno com HTTP 200
+        erro = b"SkyBoT asteroid conesearch -> numIntAstromJ2000_para[1]: computeEphemeris:\nProgram received signal SIGBUS"
+        with self.assertRaises(ValueError):
+            ficha.skybot(1.0, 2.0, 61338.5, lambda url: erro)
+
+    def test_skybot_linha_valida(self):
+        linha = b"184591 | 2005 QD126 | 22 33 32.7506 | -09 16 45.831 | MB>Outer | 21.6 | 0.5 | 18.4"
+        self.assertEqual(len(ficha.skybot(1.0, 2.0, 61338.5, lambda url: linha)), 1)
+
+    def test_jpl_acha_o_asteroide(self):
+        resp = {
+            "n_first_pass": 4555,
+            "fields_first": ["Object name", "RA", "Dec", "dRA", "dDec", 'Dist. from center Norm (")', "Visual magnitude (V)"],
+            "data_first_pass": [["184591 (2005 QD126)", "22:33:32.75", "-09 16'48.5\"", "-6.5", "-17.2", "18.40", "21.6"]],
+        }
+        r = ficha.jpl_asteroides(338.38831, -9.27537, 61341.17, lambda url: json.dumps(resp).encode())
+        self.assertEqual(len(r), 1)
+        self.assertIn("2005 QD126", r[0])
+
+    def test_jpl_longe_nao_conta(self):
+        resp = {
+            "n_first_pass": 1,
+            "fields_first": ["n", "r", "d", "x", "y", 'Dist. from center Norm (")'],
+            "data_first_pass": [["X", "0", "0", "0", "0", "500"]],
+        }
+        self.assertEqual(ficha.jpl_asteroides(1.0, 2.0, 61338.5, lambda url: json.dumps(resp).encode()), [])
+
+    def test_jpl_erro_sobe(self):
+        with self.assertRaises(ValueError):
+            ficha.jpl_asteroides(1.0, 2.0, 61338.5, lambda url: b'{"code":"400","message":"x"}')
+
+    def test_asteroides_cai_na_jpl(self):
+        def quebra(ra, dec, mjd):
+            raise ValueError("SkyBoT respondeu com erro")
+
+        self.assertEqual(ficha.asteroides(1, 2, 3, quebra, lambda ra, dec, mjd: ["X | JPL"]), ["X | JPL"])
+
+    def test_angulo_jpl(self):
+        self.assertEqual(ficha._jpl_angulo(338.38831, True), "22-33-33.19")
+        self.assertEqual(ficha._jpl_angulo(-9.27537, False), "-09-16-31.33")
+
     def test_skybot_vazio_e_nenhum(self):
         self.assertEqual(ficha.skybot(1.0, 2.0, 61338.5, lambda url: b""), [])
 
